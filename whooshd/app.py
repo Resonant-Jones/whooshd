@@ -72,6 +72,7 @@ from whooshd.config import (
     get_advertised_model_id,
     get_mlx_lm_server_enabled,
     get_mlx_vlm_enabled,
+    get_omlx_enabled,
 )
 from whooshd.correlation import (
     UPSTREAM_REQUEST_ID_HEADER,
@@ -237,6 +238,10 @@ def _init_router():
     if get_mlx_vlm_enabled():
         from whooshd.adapters.mlx_vlm import MlxVlmAdapter
         router.register(MlxVlmAdapter())
+
+    if get_omlx_enabled():
+        from whooshd.adapters.omlx import OmlxAdapter
+        router.register(OmlxAdapter())
 
     # ── llama.cpp adapter (always registered — reports offline until
     #     WHOOSHD_LLAMA_CPP_SERVER_URL is set or auto_start is enabled) ─
@@ -1642,7 +1647,17 @@ async def runtime_model_unload():
             ),
         )
 
-    await router.unload_all()
+    results = await router.unload_all()
+    if RuntimeKind.OMLX.value in results and results[RuntimeKind.OMLX.value] != "unloaded":
+        raise HTTPException(
+            status_code=409,
+            detail=_error_body(
+                ControlErrorCode.RUNTIME_UNAVAILABLE,
+                "oMLX unload was not confirmed; lifecycle may be externally managed.",
+                http_status=409,
+                details={"adapter_results": results},
+            ),
+        )
     rt.complete_unload()
 
     configured = get_advertised_model_id()

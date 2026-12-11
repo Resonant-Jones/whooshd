@@ -37,6 +37,11 @@ def get_adapter_backend() -> str:
     return _env("WHOOSHD_ADAPTER", "stub")
 
 
+def get_omlx_enabled() -> bool:
+    """Opt-in externally managed oMLX runtime lane."""
+    return _env_bool("WHOOSHD_OMLX_ENABLED", False)
+
+
 # ── MLX model settings ──────────────────────────────────────────────────────
 
 

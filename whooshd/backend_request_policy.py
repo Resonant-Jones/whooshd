@@ -59,6 +59,7 @@ ADAPTER_EXTENSIONS: dict[str, frozenset[str]] = {
     "mlx_lm": frozenset(),
     "mlx_lm_server": frozenset(),
     "mlx_vlm": frozenset(),
+    "omlx": frozenset(),
     "llama_cpp": frozenset({"min_p", "top_k", "repeat_penalty"}),
     "generic": frozenset(),
 }

@@ -51,6 +51,7 @@ _EXECUTION_MODES = {
     RuntimeKind.MLX_LM_SERVER.value: "managed_sidecar",
     RuntimeKind.MLX_VLM.value: "managed_sidecar",
     RuntimeKind.LLAMA_CPP.value: "external_sidecar",
+    RuntimeKind.OMLX.value: "external_sidecar",
 }
 _ADAPTER_NAMES = {
     RuntimeKind.STUB.value: "stub",
@@ -58,6 +59,7 @@ _ADAPTER_NAMES = {
     RuntimeKind.MLX_LM_SERVER.value: "mlx-lm-server",
     RuntimeKind.MLX_VLM.value: "mlx-vlm",
     RuntimeKind.LLAMA_CPP.value: "llama-cpp",
+    RuntimeKind.OMLX.value: "omlx",
 }
 
 
@@ -369,9 +371,12 @@ class RuntimeRouter:
                     "llama_cpp": RuntimeKind.LLAMA_CPP.value,
                     "mlx_lm": RuntimeKind.MLX_LM_SERVER.value,
                     "mlx_vlm": RuntimeKind.MLX_VLM.value,
+                    "omlx": RuntimeKind.OMLX.value,
                 }
                 kind = engine_kind_map.get(engine)
                 if kind and kind in self._adapters:
+                    if kind == RuntimeKind.OMLX.value and self._adapters[kind].model_id() != model_id:
+                        raise ModelResolutionError(model_id, "Model does not match configured oMLX target.")
                     return self._resolution(
                         self._adapters[kind], model_id, "authoritative_registry"
                     )

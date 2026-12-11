@@ -26,6 +26,7 @@ class EngineType(str, Enum):
     MLX_LM = "mlx_lm"
     MLX_VLM = "mlx_vlm"
     LLAMA_CPP = "llama_cpp"
+    OMLX = "omlx"
 
     @classmethod
     def vision_capable(cls) -> set["EngineType"]:
@@ -35,7 +36,7 @@ class EngineType(str, Enum):
     @classmethod
     def text_capable(cls) -> set["EngineType"]:
         """Engines that are capable of text-only inference."""
-        return {cls.MLX_LM, cls.MLX_VLM, cls.LLAMA_CPP}
+        return {cls.MLX_LM, cls.MLX_VLM, cls.LLAMA_CPP, cls.OMLX}
 
 
 class ModelFormat(str, Enum):
@@ -192,14 +193,15 @@ def _validate_registry_entry(model_id: str, entry: RegistryModelEntry) -> None:
             f"GGUF models must use engine 'llama_cpp', not '{entry.engine.value}'",
         )
 
-    # Rule 2: MLX format must use mlx_lm or mlx_vlm engine.
+    # Rule 2: MLX format must use a compatible MLX engine.
     if entry.format == ModelFormat.MLX and entry.engine not in (
         EngineType.MLX_LM,
         EngineType.MLX_VLM,
+        EngineType.OMLX,
     ):
         raise RegistryValidationError(
             model_id,
-            f"MLX models must use engine 'mlx_lm' or 'mlx_vlm', not '{entry.engine.value}'",
+            f"MLX models must use engine 'mlx_lm', 'mlx_vlm', or 'omlx', not '{entry.engine.value}'",
         )
 
     # Rule 3: Vision models must use a vision-capable engine.
@@ -215,6 +217,10 @@ def _validate_registry_entry(model_id: str, entry: RegistryModelEntry) -> None:
         raise RegistryValidationError(
             model_id, f"context_window must be > 0, got {entry.context_window}"
         )
+
+    # The initial oMLX lane qualifies text chat only, not embeddings or vision.
+    if entry.engine == EngineType.OMLX and set(entry.modalities) != {ModelModality.TEXT}:
+        raise RegistryValidationError(model_id, "oMLX currently supports text chat only")
 
 
 def validate_registry(registry: ModelRegistryConfig) -> None:

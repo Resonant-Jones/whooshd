@@ -204,7 +204,10 @@ async def forward_non_streaming(
 
     resp = None
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        # The local oMLX lane must not send prompts or its API key to an
+        # environment-configured proxy.
+        client_options = {"trust_env": False} if adapter_kind == "omlx" else {}
+        async with httpx.AsyncClient(timeout=timeout, **client_options) as client:
             resp = await client.post(url, json=body, headers=safe_req_headers)
     except Exception as exc:
         raise _classify_request_exception(exc, server_url, timeout) from exc
@@ -323,7 +326,8 @@ async def forward_streaming(
     response = None
     output_started = False
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        client_options = {"trust_env": False} if adapter_kind == "omlx" else {}
+        async with httpx.AsyncClient(timeout=timeout, **client_options) as client:
             async with client.stream(
                 "POST", url, json=body, headers=safe_req_headers
             ) as response:

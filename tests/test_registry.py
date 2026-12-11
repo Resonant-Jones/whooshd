@@ -160,7 +160,7 @@ class TestCrossFieldValidation:
             format=ModelFormat.MLX,
             path="/models/bad",
         )
-        with pytest.raises(RegistryValidationError, match="MLX models must use engine 'mlx_lm' or 'mlx_vlm'"):
+        with pytest.raises(RegistryValidationError, match="MLX models must use engine"):
             _validate_registry_entry("bad-mlx", entry)
 
     def test_mlx_lm_passes(self):

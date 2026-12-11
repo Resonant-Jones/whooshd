@@ -618,6 +618,7 @@ class RuntimeKind(str, Enum):
     MLX_LM_SERVER = "mlx_lm_server"
     MLX_VLM = "mlx_vlm"
     LLAMA_CPP = "llama_cpp"
+    OMLX = "omlx"
 
 
 class RuntimeHealthState(str, Enum):

@@ -27,6 +27,10 @@ mlx = [
     "mlx-lm>=0.20.0",
 ]
 
+omlx = [
+    "httpx>=0.27.0",
+]
+
 [project.scripts]
 whoosh = "whooshd.cli:main"
 whooshd = "whooshd.cli:main"

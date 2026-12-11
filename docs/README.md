@@ -33,6 +33,7 @@ model serving.
   real-runtime evidence: TTFT, prefill, throughput, cache effectiveness
 - [CWC-012 Runtime Calibration packet](validation/2026-11-02-cwc012-runtime-calibration.md)
 - [Local launchd Runtime](ops/whooshd-launchd-local-runtime.md)
+- [oMLX Local Runtime (experimental)](omlx-local-runtime.md)
 
 ## Roadmap Status
 
