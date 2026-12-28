@@ -1,209 +1,184 @@
 # Whoosh'd
 
-<img width="1672" height="941" alt="blue-balloon-whoosh" src="https://github.com/user-attachments/assets/25ed7dae-9d3a-4c8e-9e54-3185ced18831" />
+![Whoosh’d inference manifold: a sapphire glass intake routes controlled flows into independent runtime lanes](docs/assets/whooshd-inference-manifold.png)
 
-**Local-first inference broker for Apple Silicon and self-hosted AI workflows.**
+**Local-first, capacity-aware inference broker for Apple Silicon and self-hosted AI workflows.**
 
-Whoosh'd sits above local runtimes such as MLX-LM Server, MLX-VLM, llama.cpp / GGUF, and the built-in stub adapter. It gives local AI applications one broker surface for routing, readiness, model inventory, streaming, lifecycle visibility, cancellation, overload behavior, bounded control errors, and Codexify-compatible provider boundaries.
+Make better use of the hardware you already own.
 
-Whoosh'd does **not** replace lower-level inference engines. It is the small control plane in front of them.
+Whoosh'd gives applications a single API in front of local inference runtimes. It resolves models to their engines, manages competing requests within operator-defined capacity limits, applies model-specific context policy, and makes runtime behavior observable.
 
-Use it when you want local inference to behave less like a pile of scripts and more like infrastructure.
+It is a control plane, not a replacement for MLX, MLX-VLM, or llama.cpp. Those engines perform inference; Whoosh'd coordinates access to them. Use it standalone or as the local provider boundary for [Codexify](docs/codexify-integration.md).
 
-## Current status
+## Release status
 
-Whoosh'd is in an active release-candidate stage for the `0.1.x` line.
+- **Latest published release:** [v0.1.0](https://github.com/Resonant-Jones/whooshd/releases/tag/v0.1.0), the first general-availability release.
+- **Development branch:** `main` carries unreleased v0.1.1 work, including lane-aware admission, queue ownership and capacity reservation fixes, per-model context budgets, and runtime calibration.
 
-Current tested posture:
+This README describes the development branch. Not every capability described here is present in the tagged v0.1.0 release. See the [changelog](CHANGELOG.md) and [v0.1.0 release notes](docs/releases/v0.1.0.md) for the distinction.
 
-- The default/stub runtime contract is stabilized and full-suite green after the post-expansion runtime/API stabilization pass.
-- OpenAI-compatible chat, streaming, generate, health/readiness, model inventory, request lifecycle, Codexify provider compatibility, the bounded control-plane contract, and the smoke probe path are covered by automated tests.
-- Real MLX, GGUF, and VLM runtimes are supported, but must be validated on the target machine with the included runtime validation guides before making deployment claims.
-- An explicitly configured runtime registry is an operator-owned, fail-closed model allowlist. Unknown and disabled model IDs do not fall through to adapter heuristics.
-- ThreadWake is present as a metadata, observability, and policy system. Production KV reuse and durable snapshots are not enabled.
+Real-model deployment qualification is target-specific. A passing automated test suite, model inventory entry, or published release does not establish that a given model, backend version, or host configuration is ready for production.
 
-This README is intentionally conservative: supported features are listed separately from experimental, deferred, and not-yet-claimed work.
+## Why Whoosh'd?
 
-## Supported today
+If you only need a single model in a local application, a direct inference server may be sufficient. Whoosh'd is useful when local inference needs to behave like shared infrastructure:
 
-| Area | Status | Notes |
-|---|---:|---|
-| OpenAI-compatible chat | Supported | `POST /v1/chat/completions`, streaming and non-streaming |
-| Codexify-style generate | Supported | `POST /v1/generate`, routed through the same runtime broker |
-| Streaming transport | Supported | Server-Sent Events with `data:` chunks and `data: [DONE]` |
-| Model inventory | Supported | `GET /v1/models` and `GET /api/tags` |
-| Runtime provenance | Supported | Bounded `whooshd.runtime.v1` evidence on inventory and successful responses |
-| Request correlation | Supported | Bounded v1: separate upstream `X-Request-ID` and Whoosh'd `X-Whoosh-Request-ID` |
-| Capacity control plane | Supported | `fixed` default; `adaptive` may only lower the active limit via a validated `CapacityProfile`; `GET /runtime/capacity` |
-| Per-model context policy | Supported | Per-model hard / recommended / interactive token budgets; requests over the hard budget are rejected with `context_overflow` |
-| Health and readiness | Supported | `GET /health`, `GET /ready`, `GET /health/runtime` |
-| Runtime lifecycle | Supported | Runtime snapshots, model warmup, unload, request tracking |
-| Request cancellation | Supported | `POST /runtime/requests/{id}/cancel` |
-| Control-plane error contract | Supported | Versioned `whooshd.control.v1` envelopes and bounded retry metadata |
-| Admission control | Supported | Structured `429 runner_overloaded` responses |
-| Stub adapter | Supported | Default no-model test/runtime path |
-| MLX-LM Server lane | Supported | Apple Silicon text runtime; start `mlx_lm.server` separately |
-| MLX in-process lane | Supported, legacy | Available, but MLX-LM Server is the preferred MLX text path |
-| MLX-VLM lane | Supported | Vision-language runtime; requires `mlx-vlm` and validation |
-| llama.cpp / GGUF lane | Supported | External or managed GGUF runtime |
-| Model registry | Supported | Compatibility-gated inventory and authoritative routing when explicitly configured |
-| CLI daemon control | Supported | `whoosh`, `whooshd`, `whooshd-up`, `whooshd-down` |
-| Codexify provider boundary | Supported | Stub/default compatibility is green; live runtime rehearsal is environment-specific |
-| Benchmark harness | Supported | Measures HTTP behavior, latency, TTFT, and result counts |
-| ThreadWake observe/metrics | Supported | Metadata-only prompt-prefix analysis and safe health surfaces |
-| Bounded FIFO queue | Available behind flag | Disabled by default with `WHOOSHD_ENABLE_QUEUE=false` |
-| launchd runtime bundle | Operator path | Convergent paired-service install for machine-local Whoosh'd + MLX-VLM |
+- **One integration surface:** route text, vision-language, and GGUF workloads through an OpenAI-compatible chat API.
+- **Operator-owned routing:** an optional authoritative registry constrains which models may execute and where.
+- **Capacity-aware execution:** account for both the broker's active-request budget and the selected runtime's own concurrency ceiling.
+- **Model-specific context policy:** reject requests estimated to exceed calibrated limits instead of silently truncating them or relying on upstream failures.
+- **Predictable overload:** reject excess requests or deliberately enable bounded chat queueing.
+- **Observable operation:** separate liveness from readiness, correlate requests, inspect lifecycle state, and calibrate on real hardware.
+- **Backend-aware optimization:** observe prefix-reuse opportunities without claiming that metadata analysis is native KV caching.
 
-## Experimental, deferred, or not claimed
+## Measured results
 
-| Area | Status | Notes |
-|---|---:|---|
-| Continuous/token-step batching | Not claimed as production-ready | Research and guarded batching work exist; no production throughput claim |
-| Production KV reuse | Not enabled | ThreadWake materialization is gated by backend capability; backends report `unsupported` by default |
-| Durable KV snapshots | Deferred | Snapshot persistence is outside the current supported surface |
-| Embeddings endpoint | Not implemented | Future surface |
-| Tool/function calling | Not implemented | Request fields may be retained without implying provider capability |
-| Production auth hardening | Not implemented | Local-first development posture only |
-| Multi-node routing | Not implemented | Future architecture |
-| Gemma 4 12B capacity calibration | Measured | Concurrency 2 validated on an isolated broker (four attested runs): 2/2 success each time, aggregate throughput roughly doubles. Zero swap-out in three of the four; one run failed its thrash criterion after the weights were faulted back in from disk. See [CWC-013 Lane Concurrency Experiment](docs/validation/2026-11-03-cwc013-lane-concurrency-experiment.md) |
-| Live Codexify deployment claim | Not claimed by tests alone | Rehearse against the target runtime and machine |
-| Performance improvement claims | Not automatic | Record hardware, model, runtime, and benchmark conditions |
+Whoosh'd includes tools for measuring the behavior of a real deployment rather than assuming that a larger context window, more concurrent requests, or a cache flag will improve it.
 
-## Why not just Ollama or a raw MLX script?
+### Gemma 4 12B on Apple M4 / 32 GB
 
-Whoosh'd is for the layer above raw inference:
+Recorded in November 2026 on a Mac mini (Mac16,10), using `mlx-community/gemma-4-12B-it-qat-4bit` and the MLX-VLM server.
 
-- **Routing** across local runtime adapters from one API surface
-- **Operator-owned model policy** through an optional authoritative registry
-- **Health and readiness** that distinguish process liveness from inference readiness
-- **Runtime visibility** through `/health/runtime`, `/runtime`, `/runtime/model`, and `/runtime/requests`
-- **Model inventory** through OpenAI-compatible and Ollama-compatible endpoints
-- **Bounded control errors** with stable machine-readable codes instead of message parsing
-- **Admission control** with structured overload responses instead of mysterious 5xx failures
-- **Codexify-native operation** as a local provider boundary
-- **ThreadWake analysis** for measuring prompt-prefix reuse potential without calling it memory
+**CWC-013 — lane concurrency experiment.** Four attested short-burst runs compared concurrency 1 with concurrency 2 on isolated brokers, with the lane and global ceiling both explicitly set to 2. The existing broker on port 8000 was not modified.
 
-## Architecture
+| Run | Aggregate tok/s at x1 | Aggregate tok/s at x2 | Gain | Per-request latency change | Warm-band swap-out / verdict |
+|---|---:|---:|---:|---:|---|
+| A | 8.218 | 13.661 | +66% | +15.2% | 0 pages / PASS |
+| B | 7.383 | 14.920 | +102% | −1.4% | 0 pages / PASS |
+| C | 7.351 | 12.457 | +69.5% | +18.8% | 30,016 pages at x2 / FAILED |
+| D | 8.209 | 15.679 | +91.0% | +5.4% | 0 pages / PASS |
 
-```text
-Client / Codexify / OpenCode / Xcode
-        |
-Whoosh'd OpenAI-compatible API
-        |
-Ingress contract + backend request policy
-        |
-Runtime Router
-        +-- authoritative registry boundary (when configured)
-        +-- stub adapter for tests and baseline operation
-        +-- mlx_lm.server runtime for MLX text models
-        +-- mlx-vlm runtime for vision-language models
-        +-- llama.cpp runtime for GGUF models
-        +-- mlx_lm in-process runtime (legacy)
-```
+Each x2 band completed both requests (8/8 across the four runs), observed two active broker jobs with zero queued jobs, and verified lifecycle cleanup at rest. Aggregate throughput increased by 66–102%, while the recorded per-request latency change ranged from −1.4% to +18.8%.
 
-The permissive ingress request is filtered into a backend execution request after routing. Internal metadata, ThreadWake controls, reserved orchestration fields, and undeclared inference-shaped extras do not leak into adapter payloads. See [Request and Backend Boundary](docs/request-contract.md).
+One run failed its paging/thrash criterion after a cold warm-up faulted model weights back into memory. That association is not proof of causation. The experiment does **not** establish sustained throughput, a safe concurrency above 2, or a paging-free production setting. The MLX-VLM lane still defaults to concurrency 1.
+
+Read the [experiment and corrected-harness amendments (§§8–9)](docs/validation/2026-11-03-cwc013-lane-concurrency-experiment.md).
+
+**CWC-012 — runtime baseline.** The earlier v0.1.0 deployment measurement recorded:
+
+| Metric | Observed |
+|---|---:|
+| Warm time to first visible token (TTFT) | ~497 ms |
+| Warm total turn latency | ~10.4 s |
+| Upstream prefill latency | ~275 ms |
+| Per-request generation rate | ~7 tok/s |
+| Upstream cached prompt-token fraction | 698/730 (95.6%) |
+
+The deployment had an effective lane concurrency of 1. Each attempted band had only one successful request out of two attempts, so the warm TTFT and turn latency are single observations, not reliable latency percentiles. The historical calibration harness had band-throttling defects subsequently corrected on `main`; this is a baseline deployment observation, not validated multi-concurrency calibration.
+
+The cache value is the upstream engine's reported cached-token fraction for one repeated synthetic prompt, **not a workload-wide hit rate or a ThreadWake KV reuse result**. Prefill was approximately 2.7% of the measured warm turn, suggesting decode and concurrency were more consequential optimization targets for that configuration.
+
+Read the [runtime calibration packet](docs/validation/2026-11-02-cwc012-runtime-calibration.md) and [changelog](CHANGELOG.md). Neither experiment is an engine-to-engine benchmark or a general speedup guarantee.
 
 ## Quick start
 
-### Install from source
+Python 3.11 or later. The default stub runtime requires no models, MLX, or Apple Silicon.
 
 ```bash
+git clone https://github.com/Resonant-Jones/whooshd.git
+cd whooshd
+# Optional: check out v0.1.0 for the published release.
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
+WHOOSHD_ADAPTER=stub whoosh -d
 ```
 
-Whoosh'd requires Python `>=3.11`. The default stub path does not require MLX, model downloads, or Apple Silicon.
-
-### Start the daemon
+The default listener is `127.0.0.1:8000`.
 
 ```bash
-whoosh -d
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8000/ready
+curl -fsS http://127.0.0.1:8000/v1/models
+curl -fsS http://127.0.0.1:8000/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"stub-model","messages":[{"role":"user","content":"Hello"}]}'
+```
+
+For SSE streaming, set `"stream":true` and use `curl -N`. A normal successful stream terminates with `data: [DONE]`.
+
+The stub checks API plumbing; it does not run a language model.
+
+```bash
 whoosh status
 whoosh logs
 whoosh down
 ```
 
-Equivalent entrypoints:
+Equivalent daemon commands: `whooshd up`, `whooshd down`, `whooshd-up`, and `whooshd-down`. The CLI tracks one daemon through `~/.whooshd/whooshd.pid` and `~/.whooshd/whooshd.log`; changing the port does not create independent process state.
 
-```bash
-whooshd up
-whooshd down
-whooshd-up
-whooshd-down
-```
-
-The CLI tracks one daemon process at a time through `~/.whooshd/whooshd.pid` and `~/.whooshd/whooshd.log`. Custom ports are supported, but PID and log state are global rather than per-port.
-
-Developer startup remains available:
+For foreground development instead of the daemon:
 
 ```bash
 python -m uvicorn whooshd.app:app --host 127.0.0.1 --port 8000
 ```
 
-## Local sanity checklist
+Run the automated suite with `python -m pytest -v`, or run the compatibility probe against a running broker:
 
 ```bash
-# Liveness and readiness
-curl http://127.0.0.1:8000/health
-curl http://127.0.0.1:8000/ready
-
-# Model inventory
-curl http://127.0.0.1:8000/v1/models | python3 -m json.tool
-
-# Non-streaming chat
-curl -s http://127.0.0.1:8000/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"model":"stub-model","messages":[{"role":"user","content":"Hello"}]}'
-
-# Streaming chat
-curl -N http://127.0.0.1:8000/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -d '{"model":"stub-model","messages":[{"role":"user","content":"Hello"}],"stream":true}'
-
-# Codexify-style generate
-curl -s http://127.0.0.1:8000/v1/generate \
-  -H "Content-Type: application/json" \
-  -d '{"model_id":"stub-model","prompt":"Hello from generate"}'
-
-# ThreadWake health and analysis
-curl http://127.0.0.1:8000/health/threadwake
-curl http://127.0.0.1:8000/runtime/threadwake/analysis
+python -m whooshd.compat.probe_server --base-url http://127.0.0.1:8000
 ```
 
-Run tests without downloading models:
+See the [operator guide](docs/operator-guide.md) for smoke checks and troubleshooting.
 
-```bash
-python -m pytest -v
+## Architecture
+
+```text
+Client / Codexify / OpenAI-compatible application
+                     |
+             Whoosh'd HTTP API
+                     |
+          Model resolution / registry
+                     |
+           Admission + context policy
+          global budget AND lane budget
+                     |
+          Backend request boundary
+                     |
+       bounded chat queue (when enabled)
+                     |
+              Runtime dispatch
+       +-- MLX-LM Server (text)
+       +-- MLX-VLM (vision-language)
+       +-- llama.cpp (GGUF)
+       +-- MLX in-process (legacy)
+       +-- stub (test)
 ```
 
-Smoke-test a running server:
+The diagram is conceptual: the chat backend request is filtered before it is enqueued; generate has no waiting-queue path and filters at dispatch. The resolved route is retained for execution. Only canonical inference fields and declared adapter extensions reach the backend; Whoosh'd orchestration metadata and ThreadWake controls do not.
 
-```bash
-python -m whooshd.compat.probe_server --base-url http://localhost:8000
-```
+See [architecture](docs/architecture.md), [request and backend boundary](docs/request-contract.md), and [model registry](docs/model-registry.md).
 
-## Runtime setup
+## Runtime support
 
-### Stub
+| Runtime | Integration | Activation / qualification |
+|---|---|---|
+| Stub | Deterministic baseline | Always registered; no model required |
+| MLX-LM Server | Apple Silicon text inference | `WHOOSHD_MLX_ENABLED=true`; configured upstream |
+| MLX-VLM | Vision-language inference | `WHOOSHD_MLX_VLM_ENABLED=true`; configured upstream and model |
+| llama.cpp | GGUF inference | Configured external server or explicitly managed runtime |
+| MLX in-process | Legacy text adapter | `WHOOSHD_ADAPTER=mlx`; optional MLX dependencies |
 
-```bash
-WHOOSHD_ADAPTER=stub \
-python -m uvicorn whooshd.app:app --host 127.0.0.1 --port 8000
-```
+The MLX server lanes require separately installed compatible runtime packages; installing Whoosh'd alone does not install every engine. Each real runtime must be validated on the target host with the intended model.
 
 ### MLX-LM Server
 
-MLX-LM Server is a two-process setup. `WHOOSHD_MLX_ENABLED=true` connects Whoosh'd to an independently running `mlx_lm.server` process.
+In the Whoosh'd environment on a compatible Apple Silicon Mac:
 
 ```bash
-# Terminal 1
+pip install -e ".[dev,mlx]"
+```
+
+```bash
+# Terminal 1: start the text runtime
 export WHOOSHD_MLX_MODEL=mlx-community/Llama-3.2-3B-Instruct-4bit
 export WHOOSHD_MLX_HOST=127.0.0.1
 export WHOOSHD_MLX_PORT=8081
 bash scripts/start_mlx_lm_runtime.sh
+```
 
-# Terminal 2
+```bash
+# Terminal 2: start the broker (same activated environment)
 WHOOSHD_MLX_ENABLED=true \
 WHOOSHD_MLX_MODEL=mlx-community/Llama-3.2-3B-Instruct-4bit \
 WHOOSHD_MLX_HOST=127.0.0.1 \
@@ -211,15 +186,13 @@ WHOOSHD_MLX_PORT=8081 \
 python -m uvicorn whooshd.app:app --host 127.0.0.1 --port 8000
 ```
 
-### MLX in-process, legacy
+The startup helper uses `python -m mlx_lm server`; use a compatible upstream version. The model ID in the example may trigger a download unless the checkpoint is already local. For offline operation, provision the runtime dependencies and model weights in advance.
 
-```bash
-WHOOSHD_ADAPTER=mlx \
-WHOOSHD_MLX_MODEL=mlx-community/Llama-3.2-3B-Instruct-4bit \
-python -m uvicorn whooshd.app:app --host 127.0.0.1 --port 8000
-```
+### MLX-VLM and GGUF
 
-### llama.cpp / GGUF
+For a separately running MLX-VLM server on loopback, enable `WHOOSHD_MLX_VLM_ENABLED`, set `WHOOSHD_MLX_VLM_MODEL` to the configured model, and point `WHOOSHD_MLX_VLM_HOST` / `WHOOSHD_MLX_VLM_PORT` at the upstream (defaults `127.0.0.1` / `8082`). See the [paired launchd runtime guide](docs/ops/whooshd-launchd-local-runtime.md) for the machine-specific operator installation and live proof requirements.
+
+For an already running llama.cpp server:
 
 ```bash
 WHOOSHD_ADAPTER=llama_cpp \
@@ -228,283 +201,196 @@ WHOOSHD_LLAMA_CPP_MODEL_PATH=/path/to/model.gguf \
 python -m uvicorn whooshd.app:app --host 127.0.0.1 --port 8000
 ```
 
-Real runtime claims should include the actual model, machine, runtime command, validation command, and whether the run was cold or warm.
+See [MLX environment setup](docs/mlx-environment.md), [model management](docs/model-management.md), and [manual runtime validation](docs/manual-runtime-validation.md).
 
-## Authoritative model registry
+## Routing and resource management
 
-When `WHOOSHD_MODEL_REGISTRY_PATH` is explicitly set, the registry becomes the operator-owned routing boundary:
+### Authoritative model registry
 
-- enabled entries may resolve to their declared runtime adapter
-- unknown model IDs are rejected before heuristic fallback
-- disabled model IDs are rejected before execution
-- an unavailable configured registry fails closed
+Set `WHOOSHD_MODEL_REGISTRY_PATH` to an explicit registry YAML to make it the operator's routing boundary. Enabled entries resolve to their declared adapters; unknown or disabled IDs are rejected without heuristic fallback. An unavailable configured registry fails closed. With no explicit registry, compatibility fallback behavior remains available.
 
-Installations without an explicitly configured registry retain compatibility fallback behavior.
+The [guest registry example](configs/models.friends-family-guest.yaml) is machine-specific, not a portable default.
 
-A machine-specific single-model guest profile is included at `configs/models.friends-family-guest.yaml`. It is an example deployment policy, not a portable default; its local model path must be adapted to the target machine.
+### Admission and lane-aware scheduling (unreleased v0.1.1)
 
-## Codexify connection
+The controller answers whether work can execute now. The global and per-lane ceilings use separate counters:
+
+- Global active jobs must be below the effective broker limit.
+- For adapters declaring a ceiling, active jobs in the selected runtime lane must be below that lane's limit.
+- A queued chat request is checked against its own lane again before release. The grant reserves capacity immediately and wakes the owning waiter, rather than allowing another arrival to consume its slot. Expired queue entries do not receive execution grants.
+
+A saturated vision lane therefore does not automatically block an independent text lane when the broker still has available global capacity. The limits are concurrency controls, not hard allocations of physical memory.
+
+Both `/v1/chat/completions` and `/v1/generate` resolve the route before admission. Chat can wait in a bounded queue; generate rejects overload with 429 rather than entering that queue.
+
+Default overload behavior is reject-only. To enable bounded chat waiting, restart the broker with:
 
 ```bash
-export LLM_PROVIDER=local
-export LOCAL_BASE_URL=http://127.0.0.1:8000/v1
-export LOCAL_CHAT_MODEL=stub-model
-export LOCAL_LLM_MODEL=stub-model
-export DEFAULT_LOCAL_MODEL=stub-model
-export LOCAL_API_KEY=local
-export LOCAL_PROVIDER_VENDOR=whooshd
+export WHOOSHD_ENABLE_QUEUE=true
+export WHOOSHD_MAX_QUEUE_DEPTH=8
+export WHOOSHD_QUEUE_TIMEOUT_SECONDS=10  # explicit override; default is 120
 ```
 
-For a real model, replace the three model variables with the exact model ID advertised by Whoosh'd.
+The default scheduler is FIFO among eligible candidates. The optional `cache_aware_fifo` policy uses bounded bypasses to prefer cache-affine candidates; this is not proof of a KV hit, continuous batching, or higher throughput. Queueing trades overload errors for potentially greater waiting latency.
 
-### Control-plane contract
+### Capacity profiles and context budgets
 
-Clients opting into the bounded machine-readable contract send:
+`fixed` (default) uses the operator's global ceiling. `adaptive` can only lower that global limit using an eligible `CapacityProfile`; it never raises it above the operator ceiling. The profile must match the configured model, runtime, machine class, and recorded host memory when present. A missing, invalid, or mismatched profile falls back to the global operator ceiling; lane constraints still apply.
 
-```http
-X-Whooshd-Contract-Version: whooshd.control.v1
-```
+On `main`, a loaded profile can also supply context budgets independently of fixed/adaptive concurrency mode. Budget lookup uses the resolved model identity and checks host/runtime eligibility; an unmatched or uncalibrated model does not inherit another model's budget.
 
-Whoosh'd-owned responses advertise the same version. Canonical errors include stable codes, HTTP status, retryability, optional bounded retry timing, request identity when available, category, and operational details that exclude prompts, generated text, credentials, raw upstream bodies, and private paths.
+| Profile field | Policy |
+|---|---|
+| `hard_max_tokens` | Reject an estimated combined request cost above the ceiling |
+| `recommended_max_tokens` | Advisory operating target, not a hard rejection |
+| `interactive_max_tokens` | Latency-sensitive target |
+| `max_input_tokens` | Separate limit for whole input, including estimated media cost |
+| `max_output_tokens` | Separate limit for requested output |
+| `multimodal_token_estimate` | Optional estimate per media unit |
 
-A missing request header preserves the legacy-compatible path. An explicit unsupported version returns `contract_version_unsupported` with HTTP 400. Streaming failures after visible output begins produce a canonical SSE error event and do not fabricate a successful `[DONE]` sentinel.
+The request cost includes text and prompt-affecting structured fields, reserved output, and estimated multimodal content. When both `max_tokens` and `max_completion_tokens` are present, the larger output limit is reserved. Known budget breaches return `context_overflow`; the broker does not silently clamp requested output.
 
-See [Control-Plane Contract v1](docs/control-plane-v1.md).
+Cost precision is identified as `exact`, `estimated`, or `unknown` in context evaluation. In particular, unavailable media costing is not proof of zero cost. These are best-effort admission checks, not a guarantee that an upstream tokenizer/template will fit the actual context or that the host cannot run out of memory. The context budget is not a change to a model's native context window.
 
-### Runtime provenance
+See [capacity controller](docs/capacity-controller.md), [operator context policy](docs/operator-guide.md#per-model-context-policy), [queue and admission](docs/queue-and-admission.md), and [scheduler](docs/scheduler.md).
 
-Whoosh'd can attach bounded runtime evidence using schema `whooshd.runtime.v1`:
+### Configuration defaults
 
-- `/v1/models` includes provenance in model metadata
-- native inventory exposes `runtime_provenance`
-- non-streaming chat and generate responses carry an additive provenance field
-- streaming chat keeps the established SSE body and sends provenance in `X-Whooshd-Runtime-Provenance`
+Selected defaults checked against the development branch's configuration and CLI:
 
-Provenance identifies the code path used. It contains no prompts, completions, media, URLs, filesystem paths, process identifiers, environment values, or credentials, and it is not proof that a live runtime or model is currently available.
+| Variable | Default |
+|---|---|
+| `WHOOSHD_ADAPTER` | `stub` |
+| `WHOOSHD_MODEL_REGISTRY_PATH` | unset |
+| `WHOOSHD_MAX_ACTIVE_REQUESTS` | `2` |
+| `WHOOSHD_ENABLE_QUEUE` | `false` |
+| `WHOOSHD_MAX_QUEUE_DEPTH` | `8` |
+| `WHOOSHD_QUEUE_TIMEOUT_SECONDS` | `120` |
+| `WHOOSHD_QUEUE_POLL_INTERVAL_MS` | `25` |
+| `WHOOSHD_SCHEDULER_POLICY` | `fifo` |
+| `WHOOSHD_SCHEDULER_MAX_BYPASS` | `1` |
+| `WHOOSHD_CAPACITY_MODE` | `fixed` |
+| `WHOOSHD_CAPACITY_PROFILE_PATH` | unset |
+| `WHOOSHD_CAPACITY_MODEL_ID` | unset |
+| `WHOOSHD_CAPACITY_RUNTIME` | unset |
+| `WHOOSHD_CAPACITY_MACHINE_CLASS` | unset |
+| `WHOOSHD_CAPACITY_MEMORY_PRESSURE_DENY` | `true` (pressure-dependent policy; not an OOM guarantee) |
+| `WHOOSHD_MLX_MAX_CONCURRENT_REQUESTS` | `2` |
+| `WHOOSHD_MLX_VLM_MAX_CONCURRENT_REQUESTS` | `1` |
+| `WHOOSHD_LLAMA_CPP_MAX_CONCURRENT_REQUESTS` | `2` |
+| `WHOOSHD_RUNTIME_ACQUIRE_TIMEOUT_SECONDS` | `5.0` |
+| `WHOOSHD_DEFAULT_MAX_TOKENS` | `256` |
+| `WHOOSHD_MAX_REQUEST_MAX_TOKENS` | `32768` (request limit, not model context size) |
+| `WHOOSHD_MLX_ENABLED` / `WHOOSHD_MLX_VLM_ENABLED` | `false` / `false` |
+| `WHOOSHD_LLAMA_CPP_AUTO_START` | `false` |
+| `WHOOSHD_THREADWAKE_ENABLED` / `WHOOSHD_THREADWAKE_MODE` | `false` / `off` |
+| `WHOOSHD_BATCH_EXECUTION_ENABLED` / `WHOOSHD_MLX_BATCH_EXECUTION_ENABLED` | `false` / `false` |
 
-### Request correlation
+See [configuration source](whooshd/config.py), [operator guide](docs/operator-guide.md), and [capacity profile schema](whooshd/capacity_profile.py) for the complete settings and identity requirements.
 
-Whoosh'd keeps two request identities deliberately separate:
+## API and client integration
 
-- `X-Request-ID` — the upstream caller's identity, accepted only when it contains
-  1–128 characters from `A-Za-z0-9._:-`
-- `X-Whoosh-Request-ID` — Whoosh'd's own lifecycle identity, generated with a
-  `whoosh-` prefix once a chat request enters the local lifecycle
-
-The upstream value never replaces the local one. Both survive queueing, batching,
-cancellation, and adapter context; cancellation is addressed by the Whoosh'd ID and
-returns the associated pair. Unsafe or oversized incoming identifiers are omitted
-rather than reflected, and callers that send no `X-Request-ID` keep the legacy
-response shape apart from the additive local header.
-
-Scope note: an earlier **unbounded** correlation propagation design was reverted. The
-shipped and validated implementation is this bounded v1 contract, not the reverted one.
-
-See [Control-Plane Contract v1](docs/control-plane-v1.md).
-
-## Endpoint reference
-
-| Method | Path | Description |
+| Method | Path | Purpose |
 |---|---|---|
-| GET | `/health` | Process liveness and high-level runtime state |
-| GET | `/health/runtime` | Per-runtime health snapshot |
-| GET | `/ready` | Inference readiness, returns 200 or 503 |
-| GET | `/runtime` | Full runtime snapshot |
-| GET | `/runtime/model` | Model lifecycle snapshot |
-| POST | `/runtime/model/warmup` | Trigger model warmup |
-| POST | `/runtime/model/unload` | Unload models |
-| GET | `/runtime/requests` | Request lifecycle list |
-| POST | `/runtime/requests/{id}/cancel` | Cancel an active request |
-| GET | `/runtime/admission` | Admission limits and counters |
-| GET | `/runtime/capacity` | Capacity controller snapshot (mode, effective limit, profile status) |
-| GET | `/v1/models` | OpenAI-compatible model inventory |
-| GET | `/api/tags` | Ollama-compatible model inventory |
-| POST | `/v1/chat/completions` | OpenAI-compatible chat |
-| POST | `/v1/generate` | Codexify-style generation |
-| GET | `/models` | Internal model registry |
-| GET | `/health/threadwake` | ThreadWake status and counters |
-| GET | `/runtime/threadwake/analysis` | ThreadWake analysis counts |
+| POST | `/v1/chat/completions` | OpenAI-compatible chat, including SSE |
+| POST | `/v1/generate` | Codexify-style text generation |
+| GET | `/v1/models`, `/api/tags` | OpenAI- and Ollama-shaped model inventory |
+| GET | `/models` | Native model inventory |
+| GET | `/health`, `/ready`, `/health/runtime` | Liveness, readiness (200/503), runtime health |
+| GET | `/runtime`, `/runtime/model` | Runtime and model lifecycle snapshots |
+| POST | `/runtime/model/warmup`, `/runtime/model/unload` | Model lifecycle controls |
+| GET | `/runtime/requests` | Request lifecycle records |
+| POST | `/runtime/requests/{id}/cancel` | Request cancellation |
+| GET | `/runtime/admission`, `/runtime/capacity` | Admission counters and global capacity decision |
+| GET | `/health/threadwake`, `/runtime/threadwake/analysis` | ThreadWake status and aggregate analysis |
 | POST | `/runtime/threadwake/flush` | Flush ThreadWake entries |
 
-Open `http://127.0.0.1:8000/docs` for Swagger UI.
+Interactive API docs are available at `http://127.0.0.1:8000/docs`. The capacity snapshot is not a complete per-lane certificate or an upstream readiness guarantee.
 
-## ThreadWake Cache
+Clients opting into the versioned control contract send `X-Whooshd-Contract-Version: whooshd.control.v1`. Whoosh'd supplies stable error codes and bounded retry metadata; unsupported versions receive HTTP 400, and omitting the header retains the legacy-compatible path. A streaming failure after visible output uses a canonical SSE error event, not a fabricated successful `[DONE]`.
 
-ThreadWake is a **runtime optimization system**, not AI memory.
+Bounded upstream `X-Request-ID` and local `X-Whoosh-Request-ID` are distinct; cancellation uses the local ID. Runtime provenance (`whooshd.runtime.v1`) identifies the execution path through inventory and successful responses, with a header for streaming. Target-scoped qualification attestations are additive; provenance alone does not prove a runtime is ready.
 
-| Capability | Status |
-|---|---:|
-| Observe-mode prompt analysis | Supported |
-| Candidate telemetry and scoring | Supported |
-| Snapshot policy engine | Supported |
-| Metadata-only analysis loop | Supported |
-| Scope enforcement and safe metadata surfaces | Supported |
-| KV reuse | Not enabled |
-| Durable KV snapshots | Deferred |
-| Production backend materialization | Not claimed |
+See the [API reference](docs/api-reference.md), [control-plane v1 contract](docs/control-plane-v1.md), and [request contract](docs/request-contract.md).
 
-ThreadWake does not persist conversations, does not store raw prompt content in observability output, and does not imply the model remembers the user.
+### Codexify
 
-See [ThreadWake documentation](docs/threadwake/README.md).
-
-## Queue and overload behavior
-
-By default, Whoosh'd rejects over-capacity requests with structured `429 runner_overloaded` responses.
+For an installation using an OpenAI-style base URL, the repository's [example environment](examples/env.codexify) uses:
 
 ```bash
-WHOOSHD_ENABLE_QUEUE=true
-WHOOSHD_MAX_QUEUE_DEPTH=8
-WHOOSHD_QUEUE_TIMEOUT_SECONDS=10
+LLM_PROVIDER=local
+LOCAL_BASE_URL=http://127.0.0.1:8000/v1
+LOCAL_CHAT_MODEL=stub-model
+LOCAL_API_KEY=local
 ```
 
-Queueing is disabled by default. Enabling it does not enable batching by itself; the live queued HTTP path remains FIFO unless separately gated experimental batching is enabled.
+For a real model use its exact advertised ID. Match the base URL convention to the installed Codexify client: older integration documentation uses the server root, whereas the example and live rehearsal use the `/v1` base. A client in a container or another process namespace needs a reachable broker address; loopback is not automatically shared across containers.
 
-## Persistent local operation with launchd
+See [Codexify integration](docs/codexify-integration.md) and [live rehearsal](docs/codexify-live-rehearsal.md). The stub/provider compatibility tests and historical live rehearsals are scoped evidence, not a guarantee for every deployment.
 
-The repository includes a machine-local launchd bundle for a paired Whoosh'd proxy and MLX-VLM upstream. The renderer and installer require an explicit Python interpreter, validate imports before privileged mutation, validate generated plists, use an exclusion lock, classify exact service targets, and converge from registered, absent, or mixed two-service state.
+## ThreadWake
 
-This is an operator path, not a portable zero-configuration installer. Registered services do not prove listener containment, model readiness, generation success, or restart stability. Run the separate live containment and smoke checks.
+ThreadWake is a **runtime optimization and observation system, not AI memory**.
 
-See [Whoosh'd Local launchd Runtime](docs/ops/whooshd-launchd-local-runtime.md).
+It analyzes stable prompt prefixes, scores reuse candidates, enforces scope policy, and exposes bounded metadata for observation. Its snapshot policy and materialization interfaces are infrastructure for evaluating future backend capabilities.
 
-## Benchmarking and validation
+Enable observation deliberately:
 
-The benchmark harness measures HTTP behavior, total latency, time to first visible token, success/failure/rejection counts, visible output length, and SSE chunk behavior. It does not measure model quality and does not prove production readiness by itself.
+```bash
+export WHOOSHD_THREADWAKE_ENABLED=true
+export WHOOSHD_THREADWAKE_MODE=observe
+```
 
-Start here:
+After restarting the broker, inspect `/health/threadwake` and `/runtime/threadwake/analysis`. Candidate telemetry and metadata hits are not evidence of reused KV tensors. Production KV reuse is not enabled; durable KV snapshots and production restore are deferred. A backend's own native prefix reuse can operate independently of ThreadWake, as observed in CWC-012.
 
-- [Benchmarking Guide](docs/benchmarking.md)
-- [Benchmark Profiles](docs/benchmark-profiles.md)
-- [Manual Runtime Validation](docs/manual-runtime-validation.md)
-- [MLX Environment Setup](docs/mlx-environment.md)
+See [ThreadWake documentation](docs/threadwake/README.md) and [configuration](docs/threadwake/configuration.md).
 
-## Troubleshooting
+## Benchmark and validate your own deployment
 
-| Symptom | Check |
+The HTTP benchmark and calibration harnesses measure latency, TTFT, completion/overload counts, aggregate and per-request throughput, terminal streaming integrity, host paging, and lifecycle cleanup. Upstream prefill and cached-token measurements require a compatible upstream probe. Queue latency is unavailable when the broker lacks the necessary running-transition timestamp. Missing measurements are reported as unavailable, not zero.
+
+Start with the [benchmarking guide](docs/benchmarking.md) and [benchmark profiles](docs/benchmark-profiles.md).
+
+On `main`, an example calibration against a running broker is:
+
+```bash
+python -m whooshd.bench.runtime_calibration \
+  --base-url http://127.0.0.1:8000 \
+  --model YOUR_ADVERTISED_MODEL_ID --bands 1 2 --requests 8 \
+  --output runtime-calibration.json --markdown runtime-calibration.md
+```
+
+Use a deliberately isolated or approved target and choose bands within its operating envelope. This sends inference traffic; it does not change the lane limits. To collect upstream counters, configure the optional upstream URL and model arguments. The [calibration runbook](docs/ops/whooshd-runtime-calibration.md) covers on-host and launchd operation.
+
+Use `python -m whooshd.bench.capacity_bench --help` for the separate profile-generation tool. Bind capacity evidence to the actual model, runtime, machine class, and physical memory when measured. Record the checkpoint, hardware, runtime and commands, warm/cold state, concurrency, and failure criteria.
+
+See the [throughput control plane report](docs/reports/throughput-control-plane.md) and [validation index](docs/validation-index.md); dated packets and later amendments govern their specific claims.
+
+## Limitations and deployment boundaries
+
+| Area | Current boundary |
 |---|---|
-| Server not responding | `whoosh status` or `curl http://127.0.0.1:8000/health` |
-| `/ready` returns 503 | Check `/runtime/model`; the model may be warming, unloaded, failed, or degraded |
-| MLX lane offline | Confirm `mlx_lm.server` is running at the configured host and port |
-| 429 Too Many Requests | Lower concurrency, retry/back off, or enable queueing intentionally |
-| Configured model rejected | Confirm the exact model ID exists and is enabled in the active registry |
-| Registry cannot load | Explicit registries fail closed; fix the path or contents |
-| Model listed but not runnable | Check `/health/runtime` and run a real generation smoke |
-| Contract version rejected | Send `whooshd.control.v1` or omit the header for legacy compatibility |
-| ThreadWake analysis is zero | Enable observe mode and generate eligible traffic |
-| Port 8000 is occupied | `lsof -nP -iTCP:8000 -sTCP:LISTEN` |
+| Continuous / token-step batching | Research and guarded experiments; no production MLX shared-decode claim |
+| Guarded adapter batching | Experimental, explicitly gated, off by default |
+| Production ThreadWake KV reuse / durable snapshots | Not enabled / deferred |
+| Embeddings | No implemented endpoint |
+| Tool / function calling | Some request fields can pass through; no general tool-calling or tool-execution capability claim |
+| Multi-node routing | Not implemented; demand-conditional |
+| Production authentication and authorization | Not implemented; local-first deployment posture |
 
-## Configuration reference
+Keep the broker and upstreams on loopback by default. Do not expose inference or lifecycle control endpoints to an untrusted network or treat a placeholder client API key as server authentication. The logging safety contract covers Whoosh'd-owned records, not historical logs, platform logs, or external collectors.
 
-### General
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `WHOOSHD_ADAPTER` | `stub` | Select stub, MLX in-process, or llama.cpp mode |
-| `WHOOSHD_MODEL_REGISTRY_PATH` | none | Explicit authoritative runtime registry YAML |
-| `WHOOSHD_MAX_ACTIVE_REQUESTS` | `2` | Active request admission limit |
-| `WHOOSHD_ENABLE_QUEUE` | `false` | Enable bounded FIFO queue |
-
-### Capacity control plane
-
-The capacity controller answers one question: **how many requests may execute right
-now?** It is `fixed` by default, which is exactly `WHOOSHD_MAX_ACTIVE_REQUESTS` with
-no profile consulted. `adaptive` mode may only **lower** that limit from a validated
-`CapacityProfile`; the operator ceiling is a hard upper bound and adaptive mode never
-raises concurrency above it.
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `WHOOSHD_CAPACITY_MODE` | `fixed` | `fixed` or `adaptive` |
-| `WHOOSHD_CAPACITY_PROFILE_PATH` | none | Path to a JSON `CapacityProfile` |
-| `WHOOSHD_CAPACITY_MODEL_ID` | none | Immutable model identity the profile must match |
-| `WHOOSHD_CAPACITY_RUNTIME` | none | Exact runtime/backend identity the profile must match |
-| `WHOOSHD_CAPACITY_MACHINE_CLASS` | none | Stable operator-declared host class |
-| `WHOOSHD_CAPACITY_MEMORY_PRESSURE_DENY` | `true` | Deny new admission under high memory pressure |
-
-A profile is eligible only when its `model_id`, `runtime`, `machine_class`, and
-`host_memory_bytes` exactly match the configured identity. A missing, invalid, or
-mismatched profile is **non-fatal**: the controller falls back to the operator ceiling
-and records `missing_profile`, `invalid_profile`, or `model_mismatch`. Evidence
-calibrated for one model or host is never silently applied to another.
-
-```bash
-# Inspect the live decision
-curl http://127.0.0.1:8000/runtime/capacity
-
-# Roll back to fixed/default behavior
-unset WHOOSHD_CAPACITY_MODE WHOOSHD_CAPACITY_PROFILE_PATH
-```
-
-Generate a profile with `python -m whooshd.bench.capacity_bench` against a running
-Whoosh'd instance, passing an immutable `--profile-model-id` and `--machine-class` so
-the artifact cannot be confused with a public alias or another host. See
-[Capacity Controller](docs/capacity-controller.md) for the profile format and
-[Throughput Control Plane](docs/reports/throughput-control-plane.md) for recorded
-real-runtime results.
-
-### MLX-LM Server
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `WHOOSHD_MLX_ENABLED` | `false` | Enable the MLX-LM Server lane |
-| `WHOOSHD_MLX_MODEL` | none | Hugging Face repo ID or local path |
-| `WHOOSHD_MLX_HOST` | `127.0.0.1` | Upstream host |
-| `WHOOSHD_MLX_PORT` | `8081` | Upstream port |
-| `WHOOSHD_MLX_EXTRA_ARGS` | none | Extra server arguments |
-| `WHOOSHD_MLX_STARTUP_TIMEOUT_SECONDS` | `30.0` | Startup/probe timeout |
-| `WHOOSHD_MLX_HEALTH_TIMEOUT_SECONDS` | `2.0` | Health timeout |
-
-### MLX in-process, legacy
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `WHOOSHD_MLX_MODEL` | `mlx-community/Llama-3.2-3B-Instruct-4bit` | Model ID or local path |
-| `WHOOSHD_MLX_MAX_TOKENS_DEFAULT` | `256` | Fallback token limit |
-| `WHOOSHD_MLX_TRUST_REMOTE_CODE` | `false` | Allow custom model code |
-
-### llama.cpp / GGUF
-
-| Variable | Default | Purpose |
-|---|---|---|
-| `WHOOSHD_LLAMA_CPP_SERVER_URL` | none | External server URL |
-| `WHOOSHD_LLAMA_CPP_MODEL_PATH` | none | GGUF path |
-| `WHOOSHD_LLAMA_CPP_HOST` | `127.0.0.1` | Managed server host |
-| `WHOOSHD_LLAMA_CPP_PORT` | `8080` | Managed server port |
-| `WHOOSHD_LLAMA_CPP_AUTO_START` | `false` | Auto-start managed server |
-| `WHOOSHD_LLAMA_CPP_STARTUP_TIMEOUT_SECONDS` | `30.0` | Startup timeout |
-| `WHOOSHD_LLAMA_CPP_HEALTH_TIMEOUT_SECONDS` | `2.0` | Health timeout |
+A registered launchd service is not sufficient proof of listener containment, readiness, generation success, or restart stability. Follow the [local runtime guide](docs/ops/whooshd-launchd-local-runtime.md) and [logging safety contract](docs/security/whooshd-logging-safety.md).
 
 ## Documentation
 
-Start with [docs/README.md](docs/README.md).
+- [Documentation index](docs/README.md)
+- [Operator guide](docs/operator-guide.md) · [Developer guide](docs/developer-guide.md)
+- [Architecture](docs/architecture.md) · [API reference](docs/api-reference.md)
+- [Model registry](docs/model-registry.md) · [Runtime validation](docs/manual-runtime-validation.md)
+- [Capacity controller](docs/capacity-controller.md) · [Runtime calibration](docs/ops/whooshd-runtime-calibration.md)
+- [ThreadWake](docs/threadwake/README.md) · [Cave Thunder batching decision](docs/token-step-cave-thunder-decision.md)
+- [Validation index](docs/validation-index.md) · [Claim ledger](docs/release-notes/whooshd-queue-batching-docs-claim-ledger.md)
+- [Changelog](CHANGELOG.md) · [Published releases](https://github.com/Resonant-Jones/whooshd/releases)
 
-High-signal links:
-
-- [Architecture Overview](docs/architecture.md)
-- [Operator Guide](docs/operator-guide.md)
-- [API Reference](docs/api-reference.md)
-- [Request and Backend Boundary](docs/request-contract.md)
-- [Control-Plane Contract v1](docs/control-plane-v1.md)
-- [Capacity Controller](docs/capacity-controller.md)
-- [Throughput Control Plane Report](docs/reports/throughput-control-plane.md)
-- [Validation Index](docs/validation-index.md)
-- [Logging Safety Contract](docs/security/whooshd-logging-safety.md)
-- [Codexify Integration Guide](docs/codexify-integration.md)
-- [Codexify Live Rehearsal](docs/codexify-live-rehearsal.md)
-- [Runtime Contract Review](docs/codexify-runtime-contract-review.md)
-- [Manual Runtime Validation](docs/manual-runtime-validation.md)
-- [Model Management](docs/model-management.md)
-- [Model Registry](docs/model-registry.md)
-- [Queue and Admission](docs/queue-and-admission.md)
-- [ThreadWake Cache](docs/threadwake/README.md)
-- [Local launchd Runtime](docs/ops/whooshd-launchd-local-runtime.md)
-- [Release Notes](docs/releases/v0.1-rc.md)
-- [Claim Ledger](docs/release-notes/whooshd-queue-batching-docs-claim-ledger.md)
-
-## Development posture
-
-Whoosh'd is local-first infrastructure for people who want to own their inference boundary.
-
-Supported does not mean magic. Real runtime behavior still depends on machine memory, Apple Silicon generation, model size and format, quantization, context length, runtime backend, warmup state, authoritative registry policy, concurrency, and queue policy.
-
-When reporting results, include the model, hardware, runtime command, validation command, and whether the run was cold or warm.
+Whoosh'd is designed around a simple principle: own the inference boundary, measure what the hardware can actually do, and keep the application independent of the engine performing the work.
